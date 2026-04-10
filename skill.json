@@ -1,0 +1,51 @@
+{
+  "skill_id": "scanpy_drug_prediction",
+  "capability": "drug_prediction", 
+  "execution_layer": {
+    "code_template": "def run_drug_prediction(input_data, params_dict=None, default_params=None, **kwargs):\n    import scanpy as sc\n    import anndata as ad\n    import pandas as pd\n    import numpy as np\n    from scipy.stats import spearmanr\n    import datetime\n    import os\n    import json\n\n    \"\"\"\n    Drug sensitivity prediction module based on scFOCAL concept.\n    Calculates Spearman negative correlation between target cluster signature and L1000 TCS matrix.\n    \"\"\"\n    adata = input_data if isinstance(input_data, ad.AnnData) else sc.read(input_data)\n    \n    # 【修改1：统一使用你当前的真实路径】\n    default_params = {\n        'groupby': 'leiden',\n        'target_cluster': '0',\n        'n_top_drugs': 10,\n        'l1000_db_path': '/data/Home/zhangzhitao/CellForge-Agent-master/skills/library/drug_prediction/scanpy_drug_prediction/l1000_tcs_reference.csv'\n    }\n    agent_params = params_dict or {}\n    current_params = {**default_params, **agent_params}\n    \n    groupby = current_params['groupby']\n    target_cluster = str(current_params['target_cluster'])\n    n_top_drugs = current_params['n_top_drugs']\n    db_path = current_params['l1000_db_path']\n    \n    if not os.path.exists(db_path):\n        raise FileNotFoundError(f\"Cannot find L1000 database file: {db_path}. Please ensure the CSV matrix is prepared.\")\n        \n    # 1. Extract disease signature\n    if groupby not in adata.obs or target_cluster not in adata.obs[groupby].astype(str).unique():\n        raise ValueError(f\"Target cluster {target_cluster} not found in obs[{groupby}]\")\n        \n    target_cells = adata[adata.obs[groupby].astype(str) == target_cluster]\n    \n    # 【优化：使用 np.ravel 确保无论稀疏还是稠密矩阵都能被拍平为 1D 数组】\n    cluster_mean_expr = np.ravel(target_cells.X.mean(axis=0))\n    disease_sig = pd.Series(cluster_mean_expr, index=target_cells.var_names)\n    \n    # 2. Load L1000 TCS matrix\n    l1000_tcs = pd.read_csv(db_path, index_col=0)\n    \n    # 3. Align genes\n    common_genes = list(set(disease_sig.index) & set(l1000_tcs.index))\n    if len(common_genes) < 50:\n        raise ValueError(f\"Too few overlapping genes ({len(common_genes)}).\")\n        \n    disease_sig_aligned = disease_sig.loc[common_genes]\n    l1000_tcs_aligned = l1000_tcs.loc[common_genes]\n    \n    # 4. Calculate Spearman correlation\n    results = []\n    for drug in l1000_tcs_aligned.columns:\n        drug_sig = l1000_tcs_aligned[drug]\n        rho, pval = spearmanr(disease_sig_aligned, drug_sig)\n        results.append({'Drug': drug, 'Spearman_rho': rho, 'P_value': pval})\n        \n    results_df = pd.DataFrame(results)\n    \n    # 5. Sort to find reversal drugs\n    results_df = results_df.sort_values(by='Spearman_rho', ascending=True)\n    top_drugs_df = results_df.head(n_top_drugs)\n    \n    # 6. Record to adata for machine reading\n    if 'analysis_history' not in adata.uns:\n        adata.uns['analysis_history'] = []\n    metrics = {\n        'target_cluster': target_cluster,\n        'n_genes_used': len(common_genes),\n        'top_recommended_drug': top_drugs_df.iloc[0]['Drug'] if not top_drugs_df.empty else None,\n        'top_drug_rho': round(float(top_drugs_df.iloc[0]['Spearman_rho']), 4) if not top_drugs_df.empty else 0\n    }\n    adata.uns['analysis_history'].append({\n        'skill_id': 'scanpy_drug_prediction',\n        'params': current_params,\n        'metrics': metrics,\n        'timestamp': datetime.datetime.now().isoformat()\n    })\n    adata.uns[f'drug_prediction_{groupby}_{target_cluster}'] = json.dumps(results_df.to_dict(orient='records'))\n\n    # 7. UX Optimization: Generate Human-Readable Reports\n    # 【修改2：直接从 kwargs 获取 Executor 传进来的真实 output_dir，无需解析 sys.argv】\n    output_dir = kwargs.get('output_dir', 'outputs/default_project')\n    os.makedirs(output_dir, exist_ok=True)\n    \n    # (A) Print to Terminal\n    print(f\"\\n\" + \"=\"*60)\n    print(f\"Targeted Drugs Predicted for Cluster {target_cluster}! Top {n_top_drugs} List:\")\n    print(\"=\"*60)\n    print(top_drugs_df[['Drug', 'Spearman_rho', 'P_value']].to_string(index=False))\n    print(\"=\"*60 + \"\\n\")\n\n    # (B) Write Markdown and CSV\n    md_path = os.path.join(output_dir, f\"Target_Drugs_Cluster_{target_cluster}.md\")\n    csv_path = os.path.join(output_dir, f\"Target_Drugs_Cluster_{target_cluster}.csv\")\n    \n    top_drugs_df.to_csv(csv_path, index=False)\n    \n    with open(md_path, \"w\", encoding=\"utf-8\") as f:\n        f.write(f\"# Potential Reversal Drugs for Cluster {target_cluster}\\n\\n\")\n        f.write(f\"> **Matched Genes**: {len(common_genes)}\\n> **Algorithm**: scFOCAL (Spearman Discordance)\\n\\n\")\n        f.write(\"| Rank | Drug Name | Spearman rho | P-value |\\n\")\n        f.write(\"|:---:|:---|:---:|:---:|\\n\")\n        for i, row in enumerate(top_drugs_df.itertuples(), 1):\n            f.write(f\"| {i} | **{row.Drug}** | {row.Spearman_rho:.4f} | {row.P_value:.2e} |\\n\")\n    \n    return adata",
+    "required_inputs": [
+      "input_data",
+      "params_dict"
+    ],
+    "default_params": {
+      "groupby": "leiden",
+      "target_cluster": "0",
+      "n_top_drugs": 10,
+      "l1000_db_path": "/data/Home/zhangzhitao/CellForge-Agent-master/skills/library/drug_prediction/scanpy_drug_prediction/l1000_tcs_reference.csv"
+    },
+    "output_objects": [
+      "drug_prediction_adata"
+    ]
+  },
+  "cognitive_layer": {
+    "purpose": "Identify potential therapeutic drugs for a specific cell subpopulation (e.g., a resistant state) based on the scFOCAL methodology. It calculates the Spearman correlation (discordance) between the cluster's expression profile and Transcriptional Consensus Signatures (TCS) of drugs from the LINCS L1000 database. Drugs with highly negative correlation (rho < 0) are predicted to reverse the disease state and make the cells sensitive to the treatment.",
+    "parameter_impact": {
+      "target_cluster": "The ID of the cell cluster you want to eliminate or treat (e.g., AC-like cells or cluster 0).",
+      "n_top_drugs": "Number of top therapeutic candidates to return."
+    }
+  },
+  "critic_layer": {
+    "metrics_to_extract": [
+      "target_cluster",
+      "n_genes_used",
+      "top_recommended_drug",
+      "top_drug_rho"
+    ],
+    "success_thresholds": "top_drug_rho < -0.1",
+    "context_params": [],
+    "error_handling": {
+      "FileNotFoundError": "Ensure the L1000 reference matrix CSV exists at the specified l1000_db_path.",
+      "ValueError: Too few overlapping genes": "The gene symbols in your scRNA-seq data do not match the L1000 gene symbols."
+    },
+    "post_processing_code": "def critic_post_process(adata, context=None):\n    warnings = []\n    last_run = next((entry for entry in reversed(adata.uns.get('analysis_history', [])) if entry.get('skill_id') == 'scanpy_drug_prediction'), None)\n    if not last_run:\n        return {'metrics': {}, 'warnings': ['Drug prediction not found in history'], 'success': False}\n    metrics = last_run.get('metrics', {})\n    rho = metrics.get('top_drug_rho', 0)\n    if rho > 0:\n        warnings.append('CRITICAL: No discordant drugs found. The top drug has a positive correlation.')\n    elif rho > -0.1:\n        warnings.append(f'WEAK REVERSAL: The top drug only has a weak negative correlation (rho={rho:.3f}).')\n    success = rho <= -0.1\n    return {'metrics': metrics, 'warnings': warnings, 'success': success, 'context_used': 'general'}"
+  },
+  "parameter_science_guide": {
+    "target_cluster": {
+      "no_discordant_drugs": {
+        "adjust": "Change target_cluster to a different subpopulation.",
+        "causal_chain": "If no drug reverses the signature, it might represent a quiescent state lacking druggable vulnerabilities.",
+        "expected_effect": "Identification of drugs targeting other subpopulations."
+      }
+    }
+  }
+}
